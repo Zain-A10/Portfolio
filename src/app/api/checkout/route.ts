@@ -1,6 +1,5 @@
 
 import { NextResponse } from "next/server";
-import { stripe } from "../../lib/stripe";
 import { supabase } from "../../lib/supabase";
 import { createClient } from "@supabase/supabase-js";
 
@@ -8,8 +7,6 @@ export const runtime = "nodejs";
 
 type CartItem = {
   id: number;
-  name?: string;
-  price?: number;
   quantity: number;
 };
 
@@ -26,7 +23,7 @@ const supabaseAdmin = createClient(
 
 export async function POST(req: Request) {
   try {
-    // 1. Verify the customer's login.
+    // Verify the customer's login.
     const authHeader = req.headers.get("authorization");
 
     if (!authHeader?.startsWith("Bearer ")) {
@@ -50,25 +47,31 @@ export async function POST(req: Request) {
       );
     }
 
-    // 2. Read the cart from the browser.
+    // Read the cart and unique checkout request ID.
     const body = await req.json();
     const cart = body.cart as CartItem[];
+    const checkoutRequestId = body.checkoutRequestId;
 
-    if (!Array.isArray(cart) || cart.length === 0) {
+    if (
+      typeof checkoutRequestId !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        checkoutRequestId
+      )
+    ) {
       return NextResponse.json(
-        { error: "Cart is empty." },
+        { error: "Invalid checkout request ID." },
         { status: 400 }
       );
     }
 
-    if (cart.length > 50) {
+    if (!Array.isArray(cart) || cart.length === 0 || cart.length > 50) {
       return NextResponse.json(
-        { error: "Too many cart items." },
+        { error: "Invalid or empty cart." },
         { status: 400 }
       );
     }
 
-    // 3. Validate product IDs and quantities.
+    // Validate product IDs and quantities.
     const quantities = new Map<number, number>();
 
     for (const item of cart) {
@@ -101,8 +104,7 @@ export async function POST(req: Request) {
 
     const productIds = Array.from(quantities.keys());
 
-    // 4. Retrieve trusted product information.
-    // Never use browser-submitted prices for payment.
+    // Retrieve trusted product information from Supabase.
     const { data: products, error: productsError } =
       await supabaseAdmin
         .from("products")
@@ -111,7 +113,6 @@ export async function POST(req: Request) {
 
     if (productsError || !products) {
       console.error("Product lookup error:", productsError);
-
       return NextResponse.json(
         { error: "Unable to verify products." },
         { status: 500 }
@@ -125,11 +126,14 @@ export async function POST(req: Request) {
       );
     }
 
-    // 5. Build Stripe line items using database prices.
     let subtotalCents = 0;
 
-    const line_items = [];
-    const verifiedCart = [];
+    const verifiedCart: {
+      id: number;
+      name: string;
+      price: number;
+      quantity: number;
+    }[] = [];
 
     for (const product of products) {
       if (!product.in_stock) {
@@ -156,21 +160,10 @@ export async function POST(req: Request) {
 
       subtotalCents += priceCents * quantity;
 
-      line_items.push({
-        quantity,
-        price_data: {
-          currency: "cad",
-          product_data: {
-            name: product.name,
-          },
-          unit_amount: priceCents,
-        },
-      });
-
       verifiedCart.push({
         id: product.id,
         name: product.name,
-        price,
+        price: priceCents / 100,
         quantity,
       });
     }
@@ -182,66 +175,47 @@ export async function POST(req: Request) {
       );
     }
 
-    // 6. Calculate Ontario HST (13%).
+    // Temporary Ontario HST calculation.
+    // Confirm applicable tax rules before launch.
     const taxCents = Math.round(subtotalCents * 0.13);
+    const totalCents = subtotalCents + taxCents;
 
-    if (taxCents > 0) {
-      line_items.push({
-        quantity: 1,
-        price_data: {
-          currency: "cad",
-          product_data: {
-            name: "HST (13%)",
-          },
-          unit_amount: taxCents,
-        },
-      });
-    }
-
-    // 7. Preserve the cart metadata for your webhook.
-    const cartMetadata = JSON.stringify(verifiedCart);
-
-    if (cartMetadata.length > 500) {
+    if (!Number.isSafeInteger(totalCents)) {
       return NextResponse.json(
-        {
-          error:
-            "Cart is too large. Please remove some items.",
-        },
+        { error: "Order total is too large." },
         { status: 400 }
       );
     }
 
-    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL;
+    // Create the order and its items in one database transaction.
+    const { data: orderId, error: orderError } =
+      await supabaseAdmin.rpc("create_etransfer_order", {
+        p_user_id: user.id,
+        p_subtotal: subtotalCents / 100,
+        p_tax: taxCents / 100,
+        p_total: totalCents / 100,
+        p_items: verifiedCart,
+        p_checkout_request_id: checkoutRequestId,
+      });
 
-    if (!siteUrl) {
-      throw new Error("NEXT_PUBLIC_SITE_URL is missing.");
+    if (orderError) {
+      console.error("E-transfer order creation failed:", orderError);
+      return NextResponse.json(
+        { error: "Unable to place your order." },
+        { status: 500 }
+      );
     }
 
-    // 8. Create the Stripe Checkout session.
-    const session = await stripe.checkout.sessions.create({
-      mode: "payment",
-      line_items,
-      success_url: `${siteUrl}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${siteUrl}/cart`,
-      client_reference_id: user.id,
-      metadata: {
-        user_id: user.id,
-        cart: cartMetadata,
-      },
-      shipping_address_collection: {
-        allowed_countries: ["CA"],
-      },
-      phone_number_collection: {
-        enabled: true,
-      },
+    return NextResponse.json({
+      orderId,
+      total: totalCents / 100,
+      paymentMethod: "etransfer",
+      status: "pending_payment",
     });
-
-    return NextResponse.json({ url: session.url });
   } catch (error) {
     console.error("Checkout error:", error);
-
     return NextResponse.json(
-      { error: "Failed to create checkout session." },
+      { error: "Failed to place order." },
       { status: 500 }
     );
   }
