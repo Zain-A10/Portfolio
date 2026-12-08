@@ -18,6 +18,11 @@ export default function CartPage() {
   const [customerEmail, setCustomerEmail] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
 
+  // Shipping address information
+  const [streetAddress, setStreetAddress] = useState("");
+  const [city, setCity] = useState("");
+  const [postalCode, setPostalCode] = useState("");
+
   // Keep the same request ID for retries of the same cart.
   const checkoutRequestRef = useRef<{
     cartKey: string;
@@ -67,6 +72,13 @@ export default function CartPage() {
     const email = customerEmail.trim();
     const phone = customerPhone.trim();
 
+    const address = streetAddress.trim();
+    const shippingCity = city.trim();
+
+    const normalizedPostalCode = postalCode
+      .toUpperCase()
+      .replace(/\s/g, "");
+
     // Validate customer information.
     if (name.length < 2 || name.length > 150) {
       setMessage("Please enter a valid full name.");
@@ -84,6 +96,7 @@ export default function CartPage() {
     const phoneDigits = phone.replace(/\D/g, "");
 
     if (
+      phone.length > 30 ||
       phoneDigits.length < 10 ||
       phoneDigits.length > 15 ||
       !/^[+\d\s().-]+$/.test(phone)
@@ -91,6 +104,41 @@ export default function CartPage() {
       setMessage("Please enter a valid phone number.");
       return;
     }
+
+    // Validate shipping address.
+    if (address.length < 3 || address.length > 200) {
+      setMessage("Please enter a valid street address.");
+      return;
+    }
+
+    if (shippingCity.length < 2 || shippingCity.length > 100) {
+      setMessage("Please enter a valid city.");
+      return;
+    }
+
+    // Ontario postal codes begin with K, L, M, N or P.
+    if (
+      !/^[KLMNP]\d[ABCEGHJ-NPRSTV-Z]\d[ABCEGHJ-NPRSTV-Z]\d$/.test(
+        normalizedPostalCode
+      )
+    ) {
+      setMessage("Please enter a valid Ontario postal code.");
+      return;
+    }
+
+    const formattedPostalCode =
+      normalizedPostalCode.slice(0, 3) +
+      " " +
+      normalizedPostalCode.slice(3);
+
+    const shippingAddress = {
+      line1: address,
+      line2: "",
+      city: shippingCity,
+      state: "Ontario",
+      postal_code: formattedPostalCode,
+      country: "Canada",
+    };
 
     setIsSubmitting(true);
 
@@ -136,12 +184,14 @@ export default function CartPage() {
             id: item.id,
             quantity: item.quantity,
           })),
+
           checkoutRequestId:
             checkoutRequestRef.current.requestId,
 
           customerName: name,
           customerEmail: email,
           customerPhone: phone,
+          shippingAddress,
         }),
       });
 
@@ -314,6 +364,109 @@ export default function CartPage() {
                 Your contact information will be used to
                 communicate with you regarding your order.
               </p>
+            </div>
+          )}
+
+          {/* Shipping address information */}
+          {isLoggedIn && (
+            <div className="rounded-2xl border bg-white p-5 shadow-sm">
+              <h2 className="text-xl font-bold">
+                Shipping Address
+              </h2>
+
+              <p className="mt-2 text-sm text-gray-600">
+                Please enter the address where you would
+                like your order delivered.
+              </p>
+
+              <div className="mt-5 space-y-4">
+                <div>
+                  <label
+                    htmlFor="streetAddress"
+                    className="mb-1 block text-sm font-medium"
+                  >
+                    Street Address *
+                  </label>
+
+                  <input
+                    id="streetAddress"
+                    type="text"
+                    autoComplete="shipping street-address"
+                    value={streetAddress}
+                    onChange={(e) =>
+                      setStreetAddress(e.target.value)
+                    }
+                    placeholder="123 Main Street, Unit 4"
+                    maxLength={200}
+                    disabled={isSubmitting}
+                    required
+                    className="w-full rounded-lg border px-4 py-3 text-sm outline-none focus:border-black disabled:opacity-50"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="city"
+                      className="mb-1 block text-sm font-medium"
+                    >
+                      City *
+                    </label>
+
+                    <input
+                      id="city"
+                      type="text"
+                      autoComplete="shipping address-level2"
+                      value={city}
+                      onChange={(e) =>
+                        setCity(e.target.value)
+                      }
+                      placeholder="Enter your city"
+                      maxLength={100}
+                      disabled={isSubmitting}
+                      required
+                      className="w-full rounded-lg border px-4 py-3 text-sm outline-none focus:border-black disabled:opacity-50"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="postalCode"
+                      className="mb-1 block text-sm font-medium"
+                    >
+                      Postal Code *
+                    </label>
+
+                    <input
+                      id="postalCode"
+                      type="text"
+                      autoComplete="shipping postal-code"
+                      autoCapitalize="characters"
+                      value={postalCode}
+                      onChange={(e) =>
+                        setPostalCode(
+                          e.target.value.toUpperCase()
+                        )
+                      }
+                      placeholder="L9R 1A1"
+                      maxLength={7}
+                      disabled={isSubmitting}
+                      required
+                      className="w-full rounded-lg border px-4 py-3 text-sm outline-none focus:border-black disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-lg bg-gray-50 px-4 py-3">
+                  <p className="text-sm font-medium">
+                    Ontario, Canada
+                  </p>
+
+                  <p className="mt-1 text-xs text-gray-500">
+                    We currently only ship within Ontario.
+                  </p>
+                </div>
+              </div>
             </div>
           )}
 

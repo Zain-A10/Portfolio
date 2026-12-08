@@ -2,11 +2,21 @@
 import "server-only";
 import { resend } from "./email";
 
+type ShippingAddress = {
+  line1?: string;
+  line2?: string;
+  city?: string;
+  state?: string;
+  postal_code?: string;
+  country?: string;
+};
+
 type OrderNotification = {
   orderId: number;
   customerName: string;
   customerEmail: string;
   customerPhone: string;
+  shippingAddress?: ShippingAddress | null;
   subtotal: number;
   tax: number;
   total: number;
@@ -38,6 +48,27 @@ export async function sendOrderNotification(
       console.error("Missing order notification email settings.");
       return false;
     }
+
+    const address = order.shippingAddress;
+
+    const addressLines = address
+      ? [
+          address.line1,
+          address.line2,
+          [address.city, address.state]
+            .filter(Boolean)
+            .join(", "),
+          [address.postal_code, address.country]
+            .filter(Boolean)
+            .join(", "),
+        ]
+          .filter(Boolean)
+          .map((line) => escapeHtml(line))
+          .join("<br />")
+      : "";
+
+    const shippingAddressHtml =
+      addressLines || "Shipping address not provided.";
 
     const { error } = await resend.emails.send(
       {
@@ -76,6 +107,14 @@ export async function sendOrderNotification(
               <strong>Phone:</strong>
               ${escapeHtml(order.customerPhone)}
             </p>
+
+            <hr />
+
+            <h3>Shipping Address</h3>
+
+            <div style="background: #f5f5f5; padding: 16px; border-radius: 8px; line-height: 1.7;">
+              ${shippingAddressHtml}
+            </div>
 
             <hr />
 
@@ -125,7 +164,7 @@ export async function sendOrderNotification(
             </p>
 
             <p>
-              <strong>Tax:</strong>
+              <strong>HST (13%):</strong>
               $${order.tax.toFixed(2)} CAD
             </p>
 

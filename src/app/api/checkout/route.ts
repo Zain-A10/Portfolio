@@ -114,6 +114,95 @@ export async function POST(req: Request) {
       );
     }
 
+    // Read shipping address information.
+    const rawAddress = body.shippingAddress;
+
+    if (
+      !rawAddress ||
+      typeof rawAddress !== "object" ||
+      Array.isArray(rawAddress)
+    ) {
+      return NextResponse.json(
+        { error: "Shipping address is required." },
+        { status: 400 }
+      );
+    }
+
+    const streetAddress =
+      typeof rawAddress.line1 === "string"
+        ? rawAddress.line1.trim()
+        : "";
+
+    const city =
+      typeof rawAddress.city === "string"
+        ? rawAddress.city.trim()
+        : "";
+
+    const postalCode =
+      typeof rawAddress.postal_code === "string"
+        ? rawAddress.postal_code
+            .toUpperCase()
+            .replace(/\s/g, "")
+        : "";
+
+    // Validate street address.
+    if (
+      streetAddress.length < 3 ||
+      streetAddress.length > 200
+    ) {
+      return NextResponse.json(
+        { error: "Please enter a valid street address." },
+        { status: 400 }
+      );
+    }
+
+    // Validate city.
+    if (city.length < 2 || city.length > 100) {
+      return NextResponse.json(
+        { error: "Please enter a valid city." },
+        { status: 400 }
+      );
+    }
+
+    // Validate Ontario postal code format.
+    if (
+      !/^[KLMNP]\d[ABCEGHJ-NPRSTV-Z]\d[ABCEGHJ-NPRSTV-Z]\d$/.test(
+        postalCode
+      )
+    ) {
+      return NextResponse.json(
+        { error: "Please enter a valid Ontario postal code." },
+        { status: 400 }
+      );
+    }
+
+    // Only accept Ontario, Canada.
+    if (
+      rawAddress.state !== "Ontario" ||
+      rawAddress.country !== "Canada"
+    ) {
+      return NextResponse.json(
+        { error: "Shipping is only available within Ontario." },
+        { status: 400 }
+      );
+    }
+
+    // Format the postal code.
+    const formattedPostalCode =
+      postalCode.slice(0, 3) +
+      " " +
+      postalCode.slice(3);
+
+    // Construct the validated shipping address.
+    const shippingAddress = {
+      line1: streetAddress,
+      line2: "",
+      city,
+      state: "Ontario",
+      postal_code: formattedPostalCode,
+      country: "Canada",
+    };
+
     // Validate the unique checkout request ID.
     if (
       typeof checkoutRequestId !== "string" ||
@@ -127,6 +216,7 @@ export async function POST(req: Request) {
       );
     }
 
+    // Validate the cart.
     if (
       !Array.isArray(cart) ||
       cart.length === 0 ||
@@ -243,8 +333,7 @@ export async function POST(req: Request) {
       );
     }
 
-    // Temporary Ontario HST calculation.
-    // Confirm applicable tax rules before launch.
+    // Calculate Ontario HST.
     const taxCents = Math.round(subtotalCents * 0.13);
     const totalCents = subtotalCents + taxCents;
 
@@ -255,8 +344,8 @@ export async function POST(req: Request) {
       );
     }
 
-    // Create the order, customer details and order items
-    // in one database transaction.
+    // Create the order, contact information,
+    // shipping address and order items atomically.
     const { data: orderId, error: orderError } =
       await supabaseAdmin.rpc("create_etransfer_order", {
         p_user_id: user.id,
@@ -268,6 +357,7 @@ export async function POST(req: Request) {
         p_customer_name: customerName,
         p_customer_email: customerEmail,
         p_customer_phone: customerPhone,
+        p_shipping_address: shippingAddress,
       });
 
     if (orderError) {
@@ -298,7 +388,7 @@ export async function POST(req: Request) {
     let confirmedTotal = totalCents / 100;
     let confirmedStatus = "pending_payment";
 
-    // Retrieve the saved order details for the notification.
+    // Retrieve the saved order details for notification.
     // Email failures must not undo a successfully created order.
     try {
       const { data: savedOrder, error: savedOrderError } =
@@ -310,6 +400,7 @@ export async function POST(req: Request) {
             customer_name,
             customer_email,
             customer_phone,
+            shipping_address,
             subtotal,
             tax,
             total,
@@ -333,14 +424,15 @@ export async function POST(req: Request) {
         confirmedTotal = Number(savedOrder.total);
         confirmedStatus = savedOrder.status;
 
-        // Only send pending payment notifications
-        // for orders that are still awaiting payment.
+        // Only send notifications for pending payments.
         if (savedOrder.status === "pending_payment") {
           await sendOrderNotification({
             orderId: savedOrder.id,
             customerName: savedOrder.customer_name ?? "",
             customerEmail: savedOrder.customer_email ?? "",
             customerPhone: savedOrder.customer_phone ?? "",
+            shippingAddress:
+              savedOrder.shipping_address ?? null,
             subtotal: Number(savedOrder.subtotal),
             tax: Number(savedOrder.tax),
             total: Number(savedOrder.total),
