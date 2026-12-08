@@ -46,10 +46,6 @@ export default function Home() {
 
           <div className="rounded-2xl border bg-white p-6 shadow-sm">
             <h2 className="text-lg font-semibold">Secure Checkout</h2>
-            <p className="mt-2 text-sm leading-6 text-gray-600">
-              Checkout securely with Stripe and receive order tracking through
-              your account.
-            </p>
           </div>
 
           <div className="rounded-2xl border bg-white p-6 shadow-sm">
