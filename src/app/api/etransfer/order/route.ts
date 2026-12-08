@@ -7,6 +7,21 @@ export const runtime = "nodejs";
 
 export async function GET(req: Request) {
   try {
+    // Temporarily disable access to payment instructions.
+    if (process.env.CHECKOUT_ENABLED !== "true") {
+      return NextResponse.json(
+        {
+          error: "Payment instructions are temporarily unavailable.",
+        },
+        {
+          status: 503,
+          headers: {
+            "Cache-Control": "private, no-store",
+          },
+        }
+      );
+    }
+
     // Verify the customer's login.
     const authHeader = req.headers.get("authorization");
 
