@@ -7,6 +7,7 @@ export const runtime = "nodejs";
 
 export async function GET(req: Request) {
   try {
+    // Verify the customer's login.
     const authHeader = req.headers.get("authorization");
 
     if (!authHeader?.startsWith("Bearer ")) {
@@ -30,6 +31,7 @@ export async function GET(req: Request) {
       );
     }
 
+    // Read and validate the order number.
     const url = new URL(req.url);
     const orderIdRaw = url.searchParams.get("order_id");
     const orderId = Number(orderIdRaw);
@@ -49,7 +51,15 @@ export async function GET(req: Request) {
     const { data: order, error: orderError } =
       await supabaseAdmin
         .from("orders")
-        .select("id, user_id, subtotal, tax, total, status")
+        .select(`
+          id,
+          user_id,
+          customer_name,
+          subtotal,
+          tax,
+          total,
+          status
+        `)
         .eq("id", orderId)
         .eq("user_id", user.id)
         .single();
@@ -61,16 +71,41 @@ export async function GET(req: Request) {
       );
     }
 
+    // Retrieve customer support information.
+    const supportEmail =
+      process.env.SUPPORT_EMAIL?.trim() || "";
+
+    const supportPhone =
+      process.env.SUPPORT_PHONE?.trim() || "";
+
+    // Retrieve the customer's saved name.
+    const customerName =
+      order.customer_name?.trim() || "";
+
+    // Do not display payment instructions for orders
+    // that are no longer awaiting payment.
     if (order.status !== "pending_payment") {
-      return NextResponse.json({
-        orderId: order.id,
-        status: order.status,
-        total: Number(order.total),
-        paymentRequired: false,
-      });
+      return NextResponse.json(
+        {
+          orderId: order.id,
+          customerName,
+          status: order.status,
+          total: Number(order.total),
+          paymentRequired: false,
+          supportEmail,
+          supportPhone,
+        },
+        {
+          headers: {
+            "Cache-Control": "private, no-store",
+          },
+        }
+      );
     }
 
-    const paymentEmail = process.env.ETRANSFER_EMAIL;
+    // Retrieve the configured payment recipient.
+    const paymentEmail =
+      process.env.ETRANSFER_EMAIL?.trim();
 
     if (!paymentEmail) {
       console.error("ETRANSFER_EMAIL is not configured.");
@@ -81,15 +116,32 @@ export async function GET(req: Request) {
       );
     }
 
-    return NextResponse.json({
-      orderId: order.id,
-      subtotal: Number(order.subtotal),
-      tax: Number(order.tax),
-      total: Number(order.total),
-      status: order.status,
-      paymentRequired: true,
-      paymentEmail,
-    });
+    // Create a personalized payment reference.
+    const transferMessage = customerName
+      ? `${customerName} - Order #${order.id}`
+      : `Order #${order.id}`;
+
+    // Return the order and payment information.
+    return NextResponse.json(
+      {
+        orderId: order.id,
+        customerName,
+        subtotal: Number(order.subtotal),
+        tax: Number(order.tax),
+        total: Number(order.total),
+        status: order.status,
+        paymentRequired: true,
+        paymentEmail,
+        transferMessage,
+        supportEmail,
+        supportPhone,
+      },
+      {
+        headers: {
+          "Cache-Control": "private, no-store",
+        },
+      }
+    );
   } catch (error) {
     console.error("E-transfer order lookup failed:", error);
 
