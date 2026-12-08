@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 import { supabase } from "../../lib/supabase";
 import { createClient } from "@supabase/supabase-js";
+import { sendOrderNotification } from "../../lib/orderNotification";
 
 export const runtime = "nodejs";
 
@@ -47,11 +48,73 @@ export async function POST(req: Request) {
       );
     }
 
-    // Read the cart and unique checkout request ID.
+    // Read the checkout request.
     const body = await req.json();
+
+    if (!body || typeof body !== "object") {
+      return NextResponse.json(
+        { error: "Invalid checkout request." },
+        { status: 400 }
+      );
+    }
+
     const cart = body.cart as CartItem[];
     const checkoutRequestId = body.checkoutRequestId;
 
+    // Read customer contact information.
+    const customerName =
+      typeof body.customerName === "string"
+        ? body.customerName.trim()
+        : "";
+
+    const customerEmail =
+      typeof body.customerEmail === "string"
+        ? body.customerEmail.trim()
+        : "";
+
+    const customerPhone =
+      typeof body.customerPhone === "string"
+        ? body.customerPhone.trim()
+        : "";
+
+    // Validate customer name.
+    if (
+      customerName.length < 2 ||
+      customerName.length > 150
+    ) {
+      return NextResponse.json(
+        { error: "Please enter a valid full name." },
+        { status: 400 }
+      );
+    }
+
+    // Validate customer email.
+    if (
+      customerEmail.length > 254 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)
+    ) {
+      return NextResponse.json(
+        { error: "Please enter a valid email address." },
+        { status: 400 }
+      );
+    }
+
+    // Validate customer phone number.
+    const phoneDigits = customerPhone.replace(/\D/g, "");
+
+    if (
+      customerPhone.length > 30 ||
+      phoneDigits.length < 10 ||
+      phoneDigits.length > 15 ||
+      !/^[+\d\s().-]+$/.test(customerPhone)
+    ) {
+      return NextResponse.json(
+        { error: "Please enter a valid phone number." },
+        { status: 400 }
+      );
+    }
+
+    // Validate the unique checkout request ID.
     if (
       typeof checkoutRequestId !== "string" ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -64,7 +127,11 @@ export async function POST(req: Request) {
       );
     }
 
-    if (!Array.isArray(cart) || cart.length === 0 || cart.length > 50) {
+    if (
+      !Array.isArray(cart) ||
+      cart.length === 0 ||
+      cart.length > 50
+    ) {
       return NextResponse.json(
         { error: "Invalid or empty cart." },
         { status: 400 }
@@ -113,6 +180,7 @@ export async function POST(req: Request) {
 
     if (productsError || !products) {
       console.error("Product lookup error:", productsError);
+
       return NextResponse.json(
         { error: "Unable to verify products." },
         { status: 500 }
@@ -187,7 +255,8 @@ export async function POST(req: Request) {
       );
     }
 
-    // Create the order and its items in one database transaction.
+    // Create the order, customer details and order items
+    // in one database transaction.
     const { data: orderId, error: orderError } =
       await supabaseAdmin.rpc("create_etransfer_order", {
         p_user_id: user.id,
@@ -196,24 +265,111 @@ export async function POST(req: Request) {
         p_total: totalCents / 100,
         p_items: verifiedCart,
         p_checkout_request_id: checkoutRequestId,
+        p_customer_name: customerName,
+        p_customer_email: customerEmail,
+        p_customer_phone: customerPhone,
       });
 
     if (orderError) {
-      console.error("E-transfer order creation failed:", orderError);
+      console.error(
+        "E-transfer order creation failed:",
+        orderError
+      );
+
       return NextResponse.json(
         { error: "Unable to place your order." },
         { status: 500 }
       );
     }
 
+    // Verify that a valid order ID was returned.
+    if (
+      !Number.isSafeInteger(orderId) ||
+      orderId <= 0
+    ) {
+      console.error("Invalid order ID returned:", orderId);
+
+      return NextResponse.json(
+        { error: "Unable to confirm your order." },
+        { status: 500 }
+      );
+    }
+
+    let confirmedTotal = totalCents / 100;
+    let confirmedStatus = "pending_payment";
+
+    // Retrieve the saved order details for the notification.
+    // Email failures must not undo a successfully created order.
+    try {
+      const { data: savedOrder, error: savedOrderError } =
+        await supabaseAdmin
+          .from("orders")
+          .select(`
+            id,
+            status,
+            customer_name,
+            customer_email,
+            customer_phone,
+            subtotal,
+            tax,
+            total,
+            order_items (
+              product_id,
+              product_name,
+              price,
+              quantity
+            )
+          `)
+          .eq("id", orderId)
+          .eq("user_id", user.id)
+          .single();
+
+      if (savedOrderError || !savedOrder) {
+        console.error(
+          "Unable to retrieve order for notification:",
+          savedOrderError
+        );
+      } else {
+        confirmedTotal = Number(savedOrder.total);
+        confirmedStatus = savedOrder.status;
+
+        // Only send pending payment notifications
+        // for orders that are still awaiting payment.
+        if (savedOrder.status === "pending_payment") {
+          await sendOrderNotification({
+            orderId: savedOrder.id,
+            customerName: savedOrder.customer_name ?? "",
+            customerEmail: savedOrder.customer_email ?? "",
+            customerPhone: savedOrder.customer_phone ?? "",
+            subtotal: Number(savedOrder.subtotal),
+            tax: Number(savedOrder.tax),
+            total: Number(savedOrder.total),
+            items: savedOrder.order_items.map((item) => ({
+              id: item.product_id,
+              name: item.product_name,
+              price: Number(item.price),
+              quantity: item.quantity,
+            })),
+          });
+        }
+      }
+    } catch (notificationError) {
+      console.error(
+        "Order notification failed:",
+        notificationError
+      );
+    }
+
+    // Return the order confirmation to the customer.
     return NextResponse.json({
       orderId,
-      total: totalCents / 100,
+      total: confirmedTotal,
       paymentMethod: "etransfer",
-      status: "pending_payment",
+      status: confirmedStatus,
     });
   } catch (error) {
     console.error("Checkout error:", error);
+
     return NextResponse.json(
       { error: "Failed to place order." },
       { status: 500 }

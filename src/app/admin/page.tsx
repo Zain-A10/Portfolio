@@ -1,3 +1,4 @@
+
 "use client";
 
 import Link from "next/link";
@@ -36,7 +37,45 @@ type Order = {
   order_items: OrderItem[];
 };
 
-const STATUS_OPTIONS = ["paid", "processing", "shipped", "delivered"];
+const STATUS_OPTIONS = [
+  "pending_payment",
+  "paid",
+  "processing",
+  "shipped",
+  "delivered",
+];
+
+function formatStatus(status: string) {
+  switch (status) {
+    case "pending_payment":
+      return "Pending Payment";
+    case "paid":
+      return "Paid";
+    case "processing":
+      return "Processing";
+    case "shipped":
+      return "Shipped";
+    case "delivered":
+      return "Delivered";
+    default:
+      return status;
+  }
+}
+
+function getNextStatuses(status: string): string[] {
+  switch (status) {
+    case "pending_payment":
+      return ["paid"];
+    case "paid":
+      return ["processing", "shipped"];
+    case "processing":
+      return ["shipped"];
+    case "shipped":
+      return ["delivered"];
+    default:
+      return [];
+  }
+}
 
 function formatAddress(address: ShippingAddress | null) {
   if (!address) return "No shipping address saved.";
@@ -55,8 +94,10 @@ function formatAddress(address: ShippingAddress | null) {
 
 function getStatusStyles(status: string) {
   switch (status) {
+    case "pending_payment":
+      return "bg-yellow-100 text-yellow-800";
     case "paid":
-      return "bg-gray-100 text-gray-700";
+      return "bg-green-100 text-green-700";
     case "processing":
       return "bg-blue-100 text-blue-700";
     case "shipped":
@@ -69,7 +110,14 @@ function getStatusStyles(status: string) {
 }
 
 function escapeCsv(value: string | number | null | undefined) {
-  const stringValue = String(value ?? "");
+  let stringValue = String(value ?? "");
+
+  // Prevent spreadsheet formula injection.
+  if (/^[\s]*[=+\-@]/.test(stringValue) ||
+      /^[\t\r\n]/.test(stringValue)) {
+    stringValue = "'" + stringValue;
+  }
+
   return `"${stringValue.replace(/"/g, '""')}"`;
 }
 
@@ -118,12 +166,18 @@ function downloadOrdersCsv(orders: Order[]) {
     ...rows.map((row) => row.map(escapeCsv).join(",")),
   ].join("\n");
 
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const blob = new Blob([csv], {
+    type: "text/csv;charset=utf-8;",
+  });
+
   const url = URL.createObjectURL(blob);
 
   const link = document.createElement("a");
   link.href = url;
-  link.download = `orders-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.download = `orders-${new Date()
+    .toISOString()
+    .slice(0, 10)}.csv`;
+
   link.click();
 
   URL.revokeObjectURL(url);
@@ -134,6 +188,8 @@ export default function AdminPage() {
   const [message, setMessage] = useState("Loading...");
   const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
   const [statusFilter, setStatusFilter] = useState("all");
+  const [updatingOrderId, setUpdatingOrderId] =
+    useState<number | null>(null);
 
   useEffect(() => {
     async function loadPage() {
@@ -191,26 +247,84 @@ export default function AdminPage() {
       }
 
       setOrders((data as Order[]) || []);
-      setMessage(data && data.length === 0 ? "No orders found." : "");
+
+      setMessage(
+        data && data.length === 0
+          ? "No orders found."
+          : ""
+      );
     }
 
     loadPage();
   }, []);
 
-  async function handleStatusChange(orderId: number, newStatus: string) {
-    await supabase
-      .from("orders")
-      .update({ status: newStatus })
-      .eq("id", orderId);
+  async function handleStatusChange(
+    orderId: number,
+    newStatus: string
+  ) {
+    if (!isAdmin || updatingOrderId !== null) return;
 
-    setOrders((prev) =>
-      prev.map((order) =>
-        order.id === orderId ? { ...order, status: newStatus } : order
-      )
-    );
+    const order = orders.find((o) => o.id === orderId);
+
+    if (!order || order.status === newStatus) return;
+
+    if (!getNextStatuses(order.status).includes(newStatus)) {
+      setMessage("Invalid order status change.");
+      return;
+    }
+
+    if (
+      order.status === "pending_payment" &&
+      newStatus === "paid"
+    ) {
+      const confirmed = window.confirm(
+        `Confirm payment for Order #${orderId}?\n\n` +
+        `Order total: $${Number(order.total).toFixed(2)} CAD\n\n` +
+        "Only confirm if you have verified that the full payment " +
+        "has been deposited into your business bank account."
+      );
+
+      if (!confirmed) return;
+    }
+
+    setUpdatingOrderId(orderId);
+    setMessage("");
+
+    try {
+      const { data, error } = await supabase
+        .from("orders")
+        .update({ status: newStatus })
+        .eq("id", orderId)
+        .eq("status", order.status)
+        .select("id, status")
+        .single();
+
+      if (error || !data) {
+        console.error("Status update failed:", error);
+
+        setMessage(
+          "Unable to update order status. Refresh the page and try again."
+        );
+
+        return;
+      }
+
+      setOrders((prev) =>
+        prev.map((order) =>
+          order.id === orderId
+            ? { ...order, status: data.status }
+            : order
+        )
+      );
+    } catch (error) {
+      console.error("Status update error:", error);
+      setMessage("Unable to update order status.");
+    } finally {
+      setUpdatingOrderId(null);
+    }
   }
 
-  if (isAdmin === false) {
+  if (isAdmin === null || isAdmin === false) {
     return <p className="p-6">{message}</p>;
   }
 
@@ -230,90 +344,251 @@ export default function AdminPage() {
         Manage Products
       </Link>
 
-      <div className="mt-4 flex gap-3">
+      {message && (
+        <p
+          role="status"
+          className="mt-4 rounded-lg border bg-gray-50 p-3 text-sm"
+        >
+          {message}
+        </p>
+      )}
+
+      <div className="mt-4 flex flex-wrap gap-3">
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="border px-3 py-2"
+          className="rounded-lg border px-3 py-2"
         >
-          <option value="all">All</option>
+          <option value="all">All Orders</option>
+
           {STATUS_OPTIONS.map((s) => (
-            <option key={s}>{s}</option>
+            <option key={s} value={s}>
+              {formatStatus(s)}
+            </option>
           ))}
         </select>
 
         <button
           onClick={() => downloadOrdersCsv(filteredOrders)}
-          className="border px-4 py-2"
+          className="rounded-lg border px-4 py-2"
         >
           Export CSV
         </button>
       </div>
+
+      <p className="mt-3 text-sm text-gray-500">
+        Showing {filteredOrders.length} order(s)
+      </p>
 
       <div className="mt-6 space-y-6">
         {filteredOrders.map((order) => {
           const address = formatAddress(order.shipping_address);
 
           return (
-            <div key={order.id} className="rounded-xl border p-6">
-              <div className="flex items-center justify-between">
-                <h2 className="font-semibold">Order #{order.id}</h2>
+            <div
+              key={order.id}
+              className="rounded-xl border p-6"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold">
+                  Order #{order.id}
+                </h2>
 
                 <span
-                  className={`rounded px-2 py-1 text-sm ${getStatusStyles(
+                  className={`rounded-full px-3 py-1 text-sm font-medium ${getStatusStyles(
                     order.status
                   )}`}
                 >
-                  {order.status}
+                  {formatStatus(order.status)}
                 </span>
               </div>
 
-              <p className="mt-2 text-sm text-gray-600">
-                Subtotal: ${Number(order.subtotal ?? 0).toFixed(2)} CAD
+              <p className="mt-1 text-xs text-gray-500">
+                {new Date(order.created_at).toLocaleString()}
               </p>
 
-              <p className="text-sm text-gray-600">
-                Tax: ${Number(order.tax ?? 0).toFixed(2)} CAD
-              </p>
+              <div className="mt-4 space-y-1">
+                <p className="text-sm text-gray-600">
+                  Subtotal: $
+                  {Number(order.subtotal ?? 0).toFixed(2)} CAD
+                </p>
 
-              <p className="font-bold">
-                Total: ${Number(order.total).toFixed(2)} CAD
-              </p>
+                <p className="text-sm text-gray-600">
+                  Tax: $
+                  {Number(order.tax ?? 0).toFixed(2)} CAD
+                </p>
 
-              <select
-                value={order.status}
-                onChange={(e) =>
-                  handleStatusChange(order.id, e.target.value)
-                }
-                className="mt-2 border px-2 py-1"
-              >
-                {STATUS_OPTIONS.map((s) => (
-                  <option key={s}>{s}</option>
-                ))}
-              </select>
-
-              <div className="mt-4">
-                <h3 className="font-semibold">Customer</h3>
-                <p>{order.customer_name}</p>
-                <p>{order.customer_email}</p>
-                <p>{order.customer_phone}</p>
+                <p className="text-lg font-bold">
+                  Total: $
+                  {Number(order.total).toFixed(2)} CAD
+                </p>
               </div>
 
-              <div className="mt-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-semibold">Shipping</h3>
-                  <CopyButton text={address} />
+              {order.status === "pending_payment" && (
+                <div className="mt-4 rounded-lg border border-yellow-200 bg-yellow-50 p-3 text-sm text-yellow-800">
+                  Awaiting payment. Verify the deposit in your
+                  business bank account before marking this
+                  order as paid.
                 </div>
-                <pre className="mt-1 text-sm">{address}</pre>
-              </div>
+              )}
 
               <div className="mt-4">
-                <h3 className="font-semibold">Items</h3>
-                {order.order_items.map((item) => (
-                  <div key={item.id}>
-                    {item.product_name} × {item.quantity}
+                <label
+                  htmlFor={`status-${order.id}`}
+                  className="mb-1 block text-sm font-medium"
+                >
+                  Order Status
+                </label>
+
+                <select
+                  id={`status-${order.id}`}
+                  value={order.status}
+                  disabled={
+                    updatingOrderId !== null ||
+                    getNextStatuses(order.status).length === 0
+                  }
+                  onChange={(e) =>
+                    handleStatusChange(
+                      order.id,
+                      e.target.value
+                    )
+                  }
+                  className="rounded-lg border px-3 py-2 disabled:opacity-50"
+                >
+                  {[
+                    order.status,
+                    ...getNextStatuses(order.status),
+                  ].map((s) => (
+                    <option key={s} value={s}>
+                      {formatStatus(s)}
+                    </option>
+                  ))}
+                </select>
+
+                {updatingOrderId === order.id && (
+                  <p className="mt-1 text-xs text-gray-500">
+                    Updating order...
+                  </p>
+                )}
+              </div>
+
+              {/* Customer contact information */}
+              <div className="mt-5 rounded-xl border bg-gray-50 p-4">
+                <h3 className="font-semibold">
+                  Customer Information
+                </h3>
+
+                <div className="mt-3 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs text-gray-500">
+                        Full Name
+                      </p>
+
+                      <p className="break-words font-medium">
+                        {order.customer_name ||
+                          "No name saved"}
+                      </p>
+                    </div>
+
+                    {order.customer_name && (
+                      <CopyButton text={order.customer_name} />
+                    )}
                   </div>
-                ))}
+
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs text-gray-500">
+                        Email Address
+                      </p>
+
+                      {order.customer_email ? (
+                        <a
+                          href={`mailto:${encodeURIComponent(
+                            order.customer_email
+                          )}`}
+                          className="break-all text-blue-600 hover:underline"
+                        >
+                          {order.customer_email}
+                        </a>
+                      ) : (
+                        <p>No email saved</p>
+                      )}
+                    </div>
+
+                    {order.customer_email && (
+                      <CopyButton text={order.customer_email} />
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs text-gray-500">
+                        Phone Number
+                      </p>
+
+                      {order.customer_phone ? (
+                        <a
+                          href={`tel:${order.customer_phone.replace(
+                            /[^\d+]/g,
+                            ""
+                          )}`}
+                          className="text-blue-600 hover:underline"
+                        >
+                          {order.customer_phone}
+                        </a>
+                      ) : (
+                        <p>No phone number saved</p>
+                      )}
+                    </div>
+
+                    {order.customer_phone && (
+                      <CopyButton text={order.customer_phone} />
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Shipping information */}
+              <div className="mt-5">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-semibold">
+                    Shipping
+                  </h3>
+
+                  {order.shipping_address && (
+                    <CopyButton text={address} />
+                  )}
+                </div>
+
+                <pre className="mt-1 whitespace-pre-wrap text-sm">
+                  {address}
+                </pre>
+              </div>
+
+              {/* Order items */}
+              <div className="mt-5">
+                <h3 className="font-semibold">Items</h3>
+
+                <div className="mt-2 divide-y">
+                  {order.order_items.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex justify-between gap-3 py-2 text-sm"
+                    >
+                      <span>
+                        {item.product_name} × {item.quantity}
+                      </span>
+
+                      <span className="shrink-0">
+                        $
+                        {(
+                          Number(item.price) * item.quantity
+                        ).toFixed(2)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           );
