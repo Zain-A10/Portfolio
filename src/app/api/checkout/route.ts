@@ -24,6 +24,16 @@ const supabaseAdmin = createClient(
 
 export async function POST(req: Request) {
   try {
+    // Temporarily disable new order submissions.
+    if (process.env.CHECKOUT_ENABLED !== "true") {
+      return NextResponse.json(
+        {
+          error: "Online ordering is temporarily unavailable.",
+        },
+        { status: 503 }
+      );
+    }
+
     // Verify the customer's login.
     const authHeader = req.headers.get("authorization");
 
